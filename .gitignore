@@ -1,0 +1,30 @@
+# Buildroot / Linux build output
+build/
+build-output/
+buildroot-output/
+.config
+*.o
+*.a
+*.ko
+*.cmd
+*.d
+*.dtb
+*.img
+*.bin
+
+# ESP-IDF generated files
+*/build/
+sdkconfig
+sdkconfig.old
+sdkconfig.backup
+
+# Python
+__pycache__/
+*.pyc
+
+# Editors
+.vscode/
+.idea/
+
+# OS
+.DS_Store

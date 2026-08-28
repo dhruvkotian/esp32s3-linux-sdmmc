@@ -1,0 +1,543 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linux-on-ESP32-S3 <local@localhost>
+Date: Thu, 27 Aug 2026 00:00:00 +0530
+Subject: [PATCH] xtensa: esp32s3: add native SDMMC host
+
+Add the ESP32-S3 SDHOST controller as a small polling PIO host.  The
+controller is exposed as a normal Linux MMC block device (mmcblk0) and is
+intended for a one-bit SD card on the DevKit-C wiring.  GPIO matrix setup is
+done here because the existing pinctrl-single driver only programs the IO
+MUX and cannot connect ESP32 peripheral signals to arbitrary GPIOs.
+
+---
+ arch/xtensa/boot/dts/esp32s3-devkit-c1.dts |  11 ++
+ arch/xtensa/boot/dts/esp32s3.dtsi          |   5 +
+ drivers/mmc/host/Kconfig                   |   8 +
+ drivers/mmc/host/Makefile                  |   1 +
+ drivers/mmc/host/esp32s3_sdmmc.c           | 369 +++++++++++++++++++++++++++++
+ drivers/mmc/host/esp32s3_sdmmc.h           |  70 ++++++++
+ 6 files changed, 473 insertions(+)
+
+diff --git a/arch/xtensa/boot/dts/esp32s3.dtsi b/arch/xtensa/boot/dts/esp32s3.dtsi
+index 111111111111..222222222222 100644
+--- a/arch/xtensa/boot/dts/esp32s3.dtsi
++++ b/arch/xtensa/boot/dts/esp32s3.dtsi
+@@ -123,6 +123,11 @@
+ 			#interrupt-cells = <2>;
+ 			status = "disabled";
+ 		};
++		sdmmc: sdmmc@60028000 {
++			compatible = "espressif,esp32s3-sdmmc";
++			reg = <0x60028000 0x1000>;
++			status = "disabled";
++		};
+ 
+ 		gpio_in_mux: gpio_in_mux@60004154 {
+ 			compatible = "pinctrl-single";
+diff --git a/arch/xtensa/boot/dts/esp32s3-devkit-c1.dts b/arch/xtensa/boot/dts/esp32s3-devkit-c1.dts
+index 333333333333..444444444444 100644
+--- a/arch/xtensa/boot/dts/esp32s3-devkit-c1.dts
++++ b/arch/xtensa/boot/dts/esp32s3-devkit-c1.dts
+@@ -68,5 +68,11 @@
+ 			PIN(13) (FUN_SEL(4) | FUN0_20MA_IE_WPU)>;/* MISO */
+ 	};
++	sdmmc_pins: sdmmc_pins {
++		pinctrl-single,pins = <
++			PIN(38) FUN0_20MA_IE_WPU			/* CMD */
++			PIN(39) FUN0_20MA				/* CLK */
++			PIN(40) FUN0_20MA_IE_WPU>;			/* D0 */
++	};
+ 	uart0_pins: uart0_pins {
+ 		pinctrl-single,pins = <
+ 			PIN(43) FUN0_20MA			/* U0TXD */
+@@ -97,4 +97,0 @@
+-	mmc_spi@0 {
+-		compatible = "mmc-spi-slot";
+-		reg = <0>;
+-	};
+@@ -130,3 +131,11 @@
+ &intc {
+ 	reg = <0x600c2800 0x800>;
+ };
++
++&sdmmc {
++	pinctrl-0 = <&sdmmc_pins>;
++	pinctrl-names = "default";
++	espressif,gpio-pins = <39 38 40>; /* CLK, CMD, D0 */
++	bus-width = <1>;
++	status = "okay";
++};
+diff --git a/drivers/mmc/host/Kconfig b/drivers/mmc/host/Kconfig
+index 555555555555..666666666666 100644
+--- a/drivers/mmc/host/Kconfig
++++ b/drivers/mmc/host/Kconfig
+@@ -1089,3 +1089,11 @@ config MMC_LITEX
+ 	  module will be called litex_mmc.
+ 
+ 	  If unsure, say N.
++
++config MMC_ESP32S3_SDMMC
++	tristate "ESP32-S3 native SDMMC host"
++	depends on XTENSA
++	depends on OF
++	help
++	  Native SD/MMC host controller support for the Espressif ESP32-S3
++	  SDHOST peripheral.
+diff --git a/drivers/mmc/host/Makefile b/drivers/mmc/host/Makefile
+index 777777777777..888888888888 100644
+--- a/drivers/mmc/host/Makefile
++++ b/drivers/mmc/host/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_MMC_ESP32S3_SDMMC) += esp32s3_sdmmc.o
+diff --git a/drivers/mmc/host/esp32s3_sdmmc.h b/drivers/mmc/host/esp32s3_sdmmc.h
+new file mode 100644
+index 000000000000..999999999999
+--- /dev/null
++++ b/drivers/mmc/host/esp32s3_sdmmc.h
+@@ -0,0 +1,70 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef _ESP32S3_SDMMC_H
++#define _ESP32S3_SDMMC_H
++
++#include <linux/bitops.h>
++
++#define ESP32S3_SDMMC_CTRL       0x000
++#define ESP32S3_SDMMC_CLKDIV     0x008
++#define ESP32S3_SDMMC_CLKSRC     0x00c
++#define ESP32S3_SDMMC_CLKENA     0x010
++#define ESP32S3_SDMMC_TMOUT      0x014
++#define ESP32S3_SDMMC_CTYPE      0x018
++#define ESP32S3_SDMMC_BLKSIZ     0x01c
++#define ESP32S3_SDMMC_BYTCNT     0x020
++#define ESP32S3_SDMMC_INTMASK    0x024
++#define ESP32S3_SDMMC_CMDARG     0x028
++#define ESP32S3_SDMMC_CMD        0x02c
++#define ESP32S3_SDMMC_RESP0      0x030
++#define ESP32S3_SDMMC_RESP1      0x034
++#define ESP32S3_SDMMC_RESP2      0x038
++#define ESP32S3_SDMMC_RESP3      0x03c
++#define ESP32S3_SDMMC_RINTSTS    0x044
++#define ESP32S3_SDMMC_STATUS     0x048
++#define ESP32S3_SDMMC_FIFOTH     0x04c
++#define ESP32S3_SDMMC_RSTN       0x078
++#define ESP32S3_SDMMC_DATA       0x200
++#define ESP32S3_SDMMC_CLOCK      0x800
++
++#define SDMMC_CTRL_CNTLRRESET    BIT(0)
++#define SDMMC_CTRL_FIFORESET     BIT(1)
++#define SDMMC_CTRL_DMARESET      BIT(2)
++#define SDMMC_CLKENA_ENABLE      BIT(0)
++#define SDMMC_CLKENA_LOWPOWER    BIT(16)
++#define SDMMC_INT_CDONE          BIT(2)
++#define SDMMC_INT_RE             BIT(1)
++#define SDMMC_INT_DTO            BIT(3)
++#define SDMMC_INT_TXDR           BIT(4)
++#define SDMMC_INT_RXDR           BIT(5)
++#define SDMMC_INT_RCRC           BIT(6)
++#define SDMMC_INT_DCRC           BIT(7)
++#define SDMMC_INT_RTO            BIT(8)
++#define SDMMC_INT_DRTO           BIT(9)
++#define SDMMC_INT_FRUN           BIT(11)
++#define SDMMC_INT_HLE            BIT(12)
++#define SDMMC_INT_SBE            BIT(13)
++#define SDMMC_INT_EBE            BIT(15)
++#define SDMMC_STATUS_FIFOEMPTY   BIT(2)
++#define SDMMC_STATUS_FIFOFULL    BIT(3)
++#define SDMMC_CMD_RESP_EXP       BIT(6)
++#define SDMMC_CMD_RESP_LONG      BIT(7)
++#define SDMMC_CMD_RESP_CRC       BIT(8)
++#define SDMMC_CMD_DAT_EXP        BIT(9)
++#define SDMMC_CMD_DAT_WR         BIT(10)
++#define SDMMC_CMD_PRV_DAT_WAIT   BIT(13)
++#define SDMMC_CMD_STOP           BIT(14)
++#define SDMMC_CMD_SEND_INIT      BIT(15)
++#define SDMMC_CMD_UPD_CLK        BIT(21)
++#define SDMMC_CMD_START          BIT(31)
++#define SDMMC_CLOCK_CLK_SEL_MASK GENMASK(1, 0)
++#define SDMMC_CLOCK_CLK_SEL_PLL160M 1
++#define SDMMC_GPIO_BASE          0x60004000
++#define SDMMC_GPIO_IN_BASE       0x154
++#define SDMMC_GPIO_OUT_BASE      0x554
++#define SDMMC_GPIO_IN_SEL        BIT(7)
++#define SDMMC_GPIO_CLK_OUT       172
++#define SDMMC_GPIO_CMD_IN        178
++#define SDMMC_GPIO_DATA0_IN      180
++#define SDMMC_GPIO_CMD_OUT       178
++#define SDMMC_GPIO_DATA0_OUT     180
++
++#endif
+diff --git a/drivers/mmc/host/esp32s3_sdmmc.c b/drivers/mmc/host/esp32s3_sdmmc.c
+new file mode 100644
+index 000000000000..aaaaaaaaaaaa
+--- /dev/null
++++ b/drivers/mmc/host/esp32s3_sdmmc.c
+@@ -0,0 +1,369 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* Minimal polling/PIO host for the ESP32-S3 SDHOST peripheral. */
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/mmc/host.h>
++#include <linux/mmc/mmc.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/scatterlist.h>
++#include <linux/slab.h>
++#include "esp32s3_sdmmc.h"
++
++#define INPUT_CLK_HZ 160000000U
++#define INIT_CLK_HZ 400000U
++#define CARD_CLK_HZ 20000000U
++#define CMD_TIMEOUT_US 500000
++#define DATA_TIMEOUT_US 2000000
++#define GPIO_IOMUX_BASE 0x60009004
++#define GPIO_IOMUX_FUNC_GPIO 1
++#define GPIO_IOMUX_IE BIT(9)
++#define GPIO_IOMUX_WPU BIT(8)
++#define GPIO_IOMUX_DRV_20MA (2U << 10)
++
++struct esp32s3_sdmmc_host {
++	void __iomem *base;
++	void __iomem *gpio;
++	void __iomem *iomux;
++	struct mmc_host *mmc;
++	unsigned int clock;
++	unsigned int pins[3];
++};
++
++static inline u32 sd_read(struct esp32s3_sdmmc_host *h, unsigned int r)
++{
++	return readl(h->base + r);
++}
++static inline void sd_write(struct esp32s3_sdmmc_host *h, unsigned int r, u32 v)
++{
++	writel(v, h->base + r);
++}
++
++static void gpio_matrix_out(struct esp32s3_sdmmc_host *h, unsigned int pin,
++				unsigned int signal)
++{
++	/* OEN_SEL=0 makes the peripheral own the output-enable signal. */
++	writel(signal, h->gpio + SDMMC_GPIO_OUT_BASE + pin * 4);
++}
++static void gpio_matrix_in(struct esp32s3_sdmmc_host *h, unsigned int pin,
++				unsigned int signal)
++{
++	/* SIG_IN_SEL selects the GPIO matrix rather than the direct input. */
++	writel((pin & 0x3f) | SDMMC_GPIO_IN_SEL,
++		h->gpio + SDMMC_GPIO_IN_BASE + signal * 4);
++}
++
++static void esp32s3_setup_pins(struct esp32s3_sdmmc_host *h)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(h->pins); i++)
++		writel((GPIO_IOMUX_FUNC_GPIO << 12) | GPIO_IOMUX_IE |
++			GPIO_IOMUX_WPU | GPIO_IOMUX_DRV_20MA,
++			h->iomux + h->pins[i] * 4);
++
++	gpio_matrix_out(h, h->pins[0], SDMMC_GPIO_CLK_OUT);
++	gpio_matrix_out(h, h->pins[1], SDMMC_GPIO_CMD_OUT);
++	gpio_matrix_in(h, h->pins[1], SDMMC_GPIO_CMD_IN);
++	gpio_matrix_out(h, h->pins[2], SDMMC_GPIO_DATA0_OUT);
++	gpio_matrix_in(h, h->pins[2], SDMMC_GPIO_DATA0_IN);
++}
++
++static int esp32s3_reset(struct esp32s3_sdmmc_host *h)
++{
++	u32 v;
++
++v = sd_read(h, ESP32S3_SDMMC_CTRL) |
++		SDMMC_CTRL_CNTLRRESET | SDMMC_CTRL_FIFORESET |
++		SDMMC_CTRL_DMARESET;
++	sd_write(h, ESP32S3_SDMMC_CTRL, v);
++	return readl_poll_timeout(h->base + ESP32S3_SDMMC_CTRL, v,
++		!(v & (SDMMC_CTRL_CNTLRRESET | SDMMC_CTRL_FIFORESET |
++		       SDMMC_CTRL_DMARESET)), 1, CMD_TIMEOUT_US);
++}
++
++static int esp32s3_update_clock(struct esp32s3_sdmmc_host *h)
++{
++	u32 v;
++
++	return readl_poll_timeout(h->base + ESP32S3_SDMMC_CMD, v,
++		!(v & SDMMC_CMD_START), 1, CMD_TIMEOUT_US);
++}
++
++static int esp32s3_set_clock(struct esp32s3_sdmmc_host *h, unsigned int hz)
++{
++	u32 div, v;
++	int ret;
++
++	if (!hz) {
++		sd_write(h, ESP32S3_SDMMC_CLKENA,
++			sd_read(h, ESP32S3_SDMMC_CLKENA) & ~SDMMC_CLKENA_ENABLE);
++		h->clock = 0;
++		return 0;
++	}
++	div = DIV_ROUND_UP(INPUT_CLK_HZ, hz * 2U);
++	if (!div)
++		div = 1;
++	if (div > 255)
++		div = 255;
++	sd_write(h, ESP32S3_SDMMC_CLKDIV, div);
++	sd_write(h, ESP32S3_SDMMC_CLKSRC, 0);
++	sd_write(h, ESP32S3_SDMMC_CMD,
++		SDMMC_CMD_START | SDMMC_CMD_UPD_CLK | SDMMC_CMD_PRV_DAT_WAIT);
++	ret = esp32s3_update_clock(h);
++	if (ret)
++		return ret;
++	v = sd_read(h, ESP32S3_SDMMC_CLKENA) |
++		SDMMC_CLKENA_ENABLE | SDMMC_CLKENA_LOWPOWER;
++	sd_write(h, ESP32S3_SDMMC_CLKENA, v);
++	sd_write(h, ESP32S3_SDMMC_CMD,
++		SDMMC_CMD_START | SDMMC_CMD_UPD_CLK | SDMMC_CMD_PRV_DAT_WAIT);
++	ret = esp32s3_update_clock(h);
++	if (!ret)
++		h->clock = hz;
++	return ret;
++}
++
++static u32 esp32s3_cmd_flags(struct mmc_command *cmd)
++{
++	u32 v = cmd->opcode & 0x3f;
++
++	if (cmd->flags & MMC_RSP_PRESENT)
++		v |= SDMMC_CMD_RESP_EXP;
++	if (cmd->flags & MMC_RSP_136)
++		v |= SDMMC_CMD_RESP_LONG;
++	if (cmd->flags & MMC_RSP_CRC)
++		v |= SDMMC_CMD_RESP_CRC;
++	if (cmd->data) {
++		v |= SDMMC_CMD_DAT_EXP | SDMMC_CMD_PRV_DAT_WAIT;
++		if (cmd->data->flags & MMC_DATA_WRITE)
++			v |= SDMMC_CMD_DAT_WR;
++	}
++	if (cmd->opcode == MMC_GO_IDLE_STATE)
++		v |= SDMMC_CMD_SEND_INIT;
++	if (cmd->opcode == MMC_STOP_TRANSMISSION ||
++		cmd->opcode == MMC_GO_INACTIVE_STATE)
++		v |= SDMMC_CMD_STOP;
++	return v;
++}
++
++static int esp32s3_command(struct esp32s3_sdmmc_host *h,
++				struct mmc_command *cmd)
++{
++	u32 v;
++	int ret;
++
++	sd_write(h, ESP32S3_SDMMC_RINTSTS, 0xffffffff);
++	sd_write(h, ESP32S3_SDMMC_CMDARG, cmd->arg);
++	sd_write(h, ESP32S3_SDMMC_CMD,
++		esp32s3_cmd_flags(cmd) | SDMMC_CMD_START);
++	ret = readl_poll_timeout(h->base + ESP32S3_SDMMC_RINTSTS, v,
++		v & (SDMMC_INT_CDONE | SDMMC_INT_RTO | SDMMC_INT_RCRC |
++		     SDMMC_INT_RE | SDMMC_INT_HLE), 1, CMD_TIMEOUT_US);
++	if (ret) {
++		cmd->error = -ETIMEDOUT;
++		return ret;
++	}
++	if (v & (SDMMC_INT_RTO | SDMMC_INT_RCRC | SDMMC_INT_RE |
++		 SDMMC_INT_HLE)) {
++		cmd->error = -EIO;
++		return -EIO;
++	}
++	if (cmd->flags & MMC_RSP_136) {
++		cmd->resp[0] = sd_read(h, ESP32S3_SDMMC_RESP3);
++		cmd->resp[1] = sd_read(h, ESP32S3_SDMMC_RESP2);
++		cmd->resp[2] = sd_read(h, ESP32S3_SDMMC_RESP1);
++		cmd->resp[3] = sd_read(h, ESP32S3_SDMMC_RESP0);
++	} else if (cmd->flags & MMC_RSP_PRESENT) {
++		cmd->resp[0] = sd_read(h, ESP32S3_SDMMC_RESP0);
++	}
++	cmd->error = 0;
++	return 0;
++}
++
++static int esp32s3_pio_read(struct esp32s3_sdmmc_host *h, void *buf, size_t len)
++{
++	u8 *p = buf;
++	size_t pos = 0;
++	u32 v, word;
++	unsigned int loops = 0;
++
++	while (pos < len) {
++		v = sd_read(h, ESP32S3_SDMMC_STATUS);
++		if (!(v & SDMMC_STATUS_FIFOEMPTY)) {
++			word = sd_read(h, ESP32S3_SDMMC_DATA);
++			memcpy(p + pos, &word, min_t(size_t, 4, len - pos));
++			pos += min_t(size_t, 4, len - pos);
++			loops = 0;
++		} else if (++loops > 5000000)
++			return -ETIMEDOUT;
++		else
++			cpu_relax();
++	}
++	return 0;
++}
++
++static int esp32s3_pio_write(struct esp32s3_sdmmc_host *h, const void *buf,
++				       size_t len)
++{
++	const u8 *p = buf;
++	size_t pos = 0;
++	u32 v, word;
++	unsigned int loops = 0;
++
++	while (pos < len) {
++		v = sd_read(h, ESP32S3_SDMMC_STATUS);
++		if (!(v & SDMMC_STATUS_FIFOFULL)) {
++			word = 0;
++			memcpy(&word, p + pos, min_t(size_t, 4, len - pos));
++			pos += min_t(size_t, 4, len - pos);
++			sd_write(h, ESP32S3_SDMMC_DATA, word);
++			loops = 0;
++		} else if (++loops > 5000000)
++			return -ETIMEDOUT;
++		else
++			cpu_relax();
++	}
++	return 0;
++}
++
++static int esp32s3_transfer(struct esp32s3_sdmmc_host *h, struct mmc_data *data)
++{
++	unsigned int total = data->blocks * data->blksz;
++	void *buf;
++	u32 v;
++	int ret;
++
++	if (data->blocks != 1 || data->blksz != 512)
++		return -EINVAL;
++	buf = kmalloc(total, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++	sd_write(h, ESP32S3_SDMMC_FIFOTH, (1U << 16) | 16U);
++	sd_write(h, ESP32S3_SDMMC_BLKSIZ, data->blksz);
++	sd_write(h, ESP32S3_SDMMC_BYTCNT, total);
++	if (data->flags & MMC_DATA_WRITE) {
++		sg_copy_to_buffer(data->sg, data->sg_len, buf, total);
++		ret = esp32s3_pio_write(h, buf, total);
++	} else {
++		ret = esp32s3_pio_read(h, buf, total);
++		if (!ret)
++			sg_copy_from_buffer(data->sg, data->sg_len, buf, total);
++	}
++	if (!ret) {
++		ret = readl_poll_timeout(h->base + ESP32S3_SDMMC_RINTSTS, v,
++			v & (SDMMC_INT_DTO | SDMMC_INT_DRTO | SDMMC_INT_DCRC |
++			     SDMMC_INT_EBE | SDMMC_INT_FRUN | SDMMC_INT_SBE),
++			1, DATA_TIMEOUT_US);
++		if (!ret && (v & (SDMMC_INT_DRTO | SDMMC_INT_DCRC |
++				 SDMMC_INT_EBE | SDMMC_INT_FRUN | SDMMC_INT_SBE)))
++			ret = -EIO;
++	}
++	data->bytes_xfered = ret ? 0 : total;
++	kfree(buf);
++	return ret;
++}
++
++static void esp32s3_request(struct mmc_host *mmc, struct mmc_request *mrq)
++{
++	struct esp32s3_sdmmc_host *h = mmc_priv(mmc);
++	int ret;
++
++	if (mrq->data && mrq->data->blocks != 1) {
++		mrq->cmd->error = -EINVAL;
++		mmc_request_done(mmc, mrq);
++		return;
++	}
++	ret = esp32s3_command(h, mrq->cmd);
++	if (!ret && mrq->data)
++		ret = esp32s3_transfer(h, mrq->data);
++	if (mrq->stop && !ret)
++		ret = esp32s3_command(h, mrq->stop);
++	if (ret && !mrq->cmd->error)
++		mrq->cmd->error = ret;
++	if (mrq->data && ret)
++		mrq->data->error = ret;
++	mmc_request_done(mmc, mrq);
++}
++
++static void esp32s3_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
++{
++	struct esp32s3_sdmmc_host *h = mmc_priv(mmc);
++	if (ios->clock != h->clock)
++		if (esp32s3_set_clock(h, ios->clock))
++			dev_warn(mmc_dev(mmc), "clock update timed out\n");
++}
++static int esp32s3_get_cd(struct mmc_host *mmc) { return 1; }
++static const struct mmc_host_ops esp32s3_ops = {
++	.request = esp32s3_request, .set_ios = esp32s3_set_ios,
++	.get_cd = esp32s3_get_cd,
++};
++
++static int esp32s3_sdmmc_probe(struct platform_device *pdev)
++{
++	struct esp32s3_sdmmc_host *h;
++	struct mmc_host *mmc;
++	struct resource *res;
++	u32 pins[3];
++	int ret;
++
++	if (of_property_read_u32_array(pdev->dev.of_node, "espressif,gpio-pins",
++				       pins, ARRAY_SIZE(pins)))
++		return dev_err_probe(&pdev->dev, -EINVAL,
++				     "missing espressif,gpio-pins\n");
++	mmc = devm_mmc_alloc_host(&pdev->dev, sizeof(*h));
++	if (!mmc)
++		return -ENOMEM;
++	h = mmc_priv(mmc);
++	h->mmc = mmc;
++	memcpy(h->pins, pins, sizeof(pins));
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	h->base = devm_ioremap_resource(&pdev->dev, res);
++	if (IS_ERR(h->base))
++		return PTR_ERR(h->base);
++	h->gpio = devm_ioremap(&pdev->dev, SDMMC_GPIO_BASE, 0x800);
++	if (!h->gpio)
++		return -ENOMEM;
++	h->iomux = devm_ioremap(&pdev->dev, GPIO_IOMUX_BASE, 0xc8);
++	if (!h->iomux)
++		return -ENOMEM;
++	mmc->ops = &esp32s3_ops;
++	mmc->f_min = INIT_CLK_HZ;
++	mmc->f_max = CARD_CLK_HZ;
++	mmc->max_seg_size = 512;
++	mmc->max_segs = 1;
++	mmc->max_req_size = 512;
++	mmc->max_blk_size = 512;
++	mmc->max_blk_count = 1;
++	platform_set_drvdata(pdev, mmc);
++	ret = esp32s3_reset(h);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret, "controller reset failed\n");
++	sd_write(h, ESP32S3_SDMMC_CLOCK,
++		(sd_read(h, ESP32S3_SDMMC_CLOCK) & ~SDMMC_CLOCK_CLK_SEL_MASK) |
++		SDMMC_CLOCK_CLK_SEL_PLL160M);
++	sd_write(h, ESP32S3_SDMMC_INTMASK, 0);
++	esp32s3_setup_pins(h);
++	ret = mmc_add_host(mmc);
++	if (ret)
++		return ret;
++	dev_info(&pdev->dev, "ESP32-S3 SDMMC host registered (1-bit PIO)\n");
++	return 0;
++}
++static void esp32s3_sdmmc_remove(struct platform_device *pdev)
++{
++	mmc_remove_host(platform_get_drvdata(pdev));
++}
++static const struct of_device_id esp32s3_sdmmc_of_match[] = {
++	{ .compatible = "espressif,esp32s3-sdmmc" }, { }
++};
++MODULE_DEVICE_TABLE(of, esp32s3_sdmmc_of_match);
++static struct platform_driver esp32s3_sdmmc_driver = {
++	.probe = esp32s3_sdmmc_probe, .remove = esp32s3_sdmmc_remove,
++	.driver = { .name = "esp32s3-sdmmc", .of_match_table = esp32s3_sdmmc_of_match },
++};
++module_platform_driver(esp32s3_sdmmc_driver);
++MODULE_DESCRIPTION("ESP32-S3 native SDMMC host controller");
++MODULE_LICENSE("GPL");
