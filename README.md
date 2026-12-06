@@ -4,7 +4,7 @@ A native SDMMC host driver for the ESP32-S3 SDHOST controller on Linux,
 including the kernel-side MMC/block integration needed to expose the card as
 `/dev/mmcblk0`.
 
-> **Status: ACTIVE — hardware validated on 2026-12-06**
+> **Status: ACTIVE, hardware validated on 2026-12-06**
 >
 > The driver now enumerates a 32 GB SDHC card, exposes `/dev/mmcblk0` and
 > `/dev/mmcblk0p1`, mounts a FAT32 filesystem read/write, and passes a
@@ -106,7 +106,7 @@ Six distinct defects prevented the original bring-up from working:
 - Single scatter-gather segment, with the driver copying through a temporary
   buffer for PIO.
 
-## Hardware validation — 2026-12-06
+## Hardware validation, 2026-12-06
 
 ### Test environment
 

@@ -1,5 +1,8 @@
 # Lessons Learned
 
+> Update 2026-12-06: the project was completed after the lessons below were
+> recorded. See the main README for the fixes and hardware validation.
+
 ## 1. Validate from the bottom upward
 
 For low-level hardware work, the preferred progression is:

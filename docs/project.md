@@ -26,36 +26,36 @@ The goal was to use the ESP32-S3's native SDMMC peripheral instead:
 
 ## Experimental stages
 
-### Stage 1 — Hardware validation
+### Stage 1: Hardware validation
 
 ESP-IDF was used to verify native SDMMC operation independently of Linux.
 
 The integrated ESP32-S3-CAM SD interface successfully detected an SDHC card.
 
-### Stage 2 — Linux investigation
+### Stage 2: Linux investigation
 
 The Linux MMC subsystem and existing SPI-MMC implementation were studied.
 
-### Stage 3 — Kernel integration
+### Stage 3: Kernel integration
 
 An ESP32-S3-specific host driver was implemented with corresponding
 Device Tree and Kconfig changes.
 
-### Stage 4 — Buildroot integration
+### Stage 4: Buildroot integration
 
 The kernel changes were packaged as a Buildroot patch and compiled into the
 Linux image.
 
-### Stage 5 — Closure
+### Stage 5: Completion
 
-Reliable end-to-end SD-card operation under Linux was not demonstrated.
-
-The investigation was intentionally stopped rather than expanded into a
-larger low-level controller-porting project.
+The remaining controller, MMC and block-layer defects were identified and
+fixed on 2026-12-06. The native SDHOST controller now enumerates a 32 GB
+SDHC card, exposes `/dev/mmcblk0`, mounts a FAT32 filesystem read/write,
+and passes a write/read-back checksum test on real hardware.
 
 ## Status
 
-**ARCHIVED — EXPERIMENTAL / INCOMPLETE**
+**ACTIVE, HARDWARE VALIDATED (2026-12-06)**
 
-This repository documents what was attempted, what was successfully
-integrated, what was not proven, and the lessons learned.
+This repository documents the defects that were found, the fixes, the
+hardware validation, and the lessons learned.

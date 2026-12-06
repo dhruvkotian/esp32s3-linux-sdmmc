@@ -1,5 +1,8 @@
 # Hardware Validation
 
+> Update 2026-12-06: native Linux SDMMC operation was validated on hardware.
+> See the main README for the boot log and read/write integrity results.
+
 ## ESP-IDF SDMMC Test
 
 Before implementing the Linux host driver, the ESP32-S3 SDMMC peripheral

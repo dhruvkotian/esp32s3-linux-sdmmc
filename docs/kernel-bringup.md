@@ -1,5 +1,8 @@
 # Linux Kernel Bring-Up
 
+> Update 2026-12-06: the defects described below were fixed and the driver
+> was validated on hardware. See the main README for the current status.
+
 ## Objective
 
 Add native ESP32-S3 SDMMC support to Linux and expose the SD card through
