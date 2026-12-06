@@ -287,15 +287,21 @@ Validation procedure:
 Submitted to [`paulneja/linux-esp32s3`](https://github.com/paulneja/linux-esp32s3)
 against branch `esp32s3-7.2` (Linux 7.2.4):
 
-- Pull request: https://github.com/paulneja/linux-esp32s3/pull/1
-- Branch: `sdmmc-native` in `dhruvkotian/linux-esp32s3`
-- Commit: `ab39c21b62890e419dafb3dc48e1a9bf3fdf50ff`
+- Kernel pull request: https://github.com/paulneja/linux-esp32s3/pull/1
+  (`sdmmc-native` in `dhruvkotian/linux-esp32s3`, commit
+  `ab39c21b62890e419dafb3dc48e1a9bf3fdf50ff`)
+- Distro pull request: https://github.com/paulneja/Linux-on-ESP32-S3/pull/33
+  (`sdmmc-native` in `dhruvkotian/Linux-on-ESP32-S3`, commit
+  `76328909963610bd69171e4fbe3df7fb5d2d8a1c`)
 
-The upstream submission uses the registered `esp` device-tree vendor prefix
+The kernel submission uses the registered `esp` device-tree vendor prefix
 (`esp,esp32s3-sdmmc`, `esp,gpio-pins`), keeps the existing `mmc_spi@0` node,
-and includes a device-tree binding. The 6.11 Buildroot patch in this
-repository keeps the earlier `espressif` strings and remains the
-hardware-validated 6.11 artifact.
+and includes a device-tree binding. The distro submission adds the driver as
+kernel patch `0063` and enables `CONFIG_BLOCK`, `CONFIG_MMC`,
+`CONFIG_MMC_BLOCK`, `CONFIG_MMC_ESP32S3_SDMMC`, `CONFIG_VFAT_FS` and the FAT
+NLS options in the board kernel config, so release images can ship with SD
+storage enabled. The 6.11 Buildroot patch in this repository keeps the
+earlier `espressif` strings and remains the hardware-validated 6.11 artifact.
 
 ## Final status
 
