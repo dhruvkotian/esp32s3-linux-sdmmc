@@ -1,25 +1,21 @@
 # ESP32-S3 Native Linux SDMMC
 
-Experimental investigation into adding native SDMMC support to Linux
-running on the ESP32-S3.
+A native SDMMC host driver for the ESP32-S3 SDHOST controller on Linux,
+including the kernel-side MMC/block integration needed to expose the card as
+`/dev/mmcblk0`.
 
-> **Status: ARCHIVED — EXPERIMENTAL / INCOMPLETE**
-
-A native ESP32-S3 SDMMC host driver was implemented, integrated into the
-Linux/Buildroot build, and successfully compiled into the kernel.
-
-However, reliable end-to-end SD-card enumeration and block-device operation
-were not demonstrated.
-
-This repository therefore documents a **kernel bring-up experiment**, not a
-finished SDMMC driver.
+> **Status: ACTIVE — hardware validated on 2026-12-06**
+>
+> The driver now enumerates a 32 GB SDHC card, exposes `/dev/mmcblk0` and
+> `/dev/mmcblk0p1`, mounts a FAT32 filesystem read/write, and passes a
+> write/read-back checksum test on real hardware.
 
 ## Architecture
 
-    ESP32-S3 SDMMC peripheral
+    ESP32-S3 SDMMC peripheral (Synopsys DesignWare MSHC)
              |
              v
-    experimental Linux host driver
+    Linux MMC host driver (esp32s3_sdmmc)
              |
              v
         Linux MMC core
@@ -32,53 +28,191 @@ finished SDMMC driver.
 
 ## Hardware
 
-The intended DevKit-C 1-bit configuration was:
+DevKit-C / ESP32-S3-CAM, 1-bit SD mode, 3.3 V signalling:
 
     GPIO39 -> CLK
     GPIO38 -> CMD
     GPIO40 -> D0
 
-The SD interface uses 3.3 V signalling.
+The ESP32-S3 has no dedicated IOMUX function for the SDMMC pins, so CLK, CMD
+and D0 are routed through the GPIO matrix (peripheral signals 172/178/180 for
+slot 0) after putting the pads into GPIO function.
 
 ## What was implemented
 
-- Linux MMC subsystem configuration
-- MMC block layer
-- ESP32-S3-specific Kconfig entry
-- Device Tree SDMMC node
-- GPIO matrix / IO MUX handling
-- SDHOST register access
-- polling/PIO command and data handling
+- Linux MMC subsystem and MMC block layer configuration
+- ESP32-S3-specific Kconfig entry and Makefile hook
+- Device Tree SDMMC node and board pin configuration
+- GPIO matrix / IO MUX handling for CLK, CMD and D0
+- SDHOST register access and clock/reset control
+- Polled/PIO command and single-/multi-block data handling
 - Buildroot kernel patch integration
 
-## Build evidence
+## Root causes fixed
 
-The generated kernel successfully contained:
+Six distinct defects prevented the original bring-up from working:
 
-    CONFIG_MMC_ESP32S3_SDMMC=y
+1. **SDHOST peripheral clock and reset were never enabled.** The SYSTEM
+   `PERIP_CLK_EN1` bit 7 (`sdio_host_clk_en`) is zero at reset, and the module
+   reset (`PERIP_RST_EN1` bit 7) was never released.
+2. **The SDHOST clock register was programmed incorrectly.** `CLK_SEL` is
+   bit 23 (not the mask that was used); the first-stage divider and phases
+   were never programmed; and `TMOUT` was never set.
+3. **`mmc->ocr_avail` was unset**, so the MMC core could not select a valid
+   operating voltage for the card.
+4. **A 64-bit division pulled in `__udivdi3`**, which this kernel does not
+   provide, breaking the final link.
+5. **The block-layer request limits were too small.** With
+   `max_req_size = 512` and `max_blk_count = 1`, `max_hw_sectors` was below
+   `PAGE_SECTORS`; `blk_mq_alloc_disk()` warned and `mmcblk` probe failed with
+   `-EINVAL`.
+6. **The data path only accepted 512-byte single-block transfers**, which
+   rejected the 8-byte SCR read used during card identification and could not
+   service normal multi-block block-layer requests.
 
-and:
+## Fixes by layer
 
-    drivers/mmc/host/esp32s3_sdmmc.o
+### Controller (SDHOST)
 
-## Hardware validation
+- Enable the peripheral clock and release the module reset through the SYSTEM
+  registers.
+- Reset the controller, FIFO and DMA blocks and poll for completion.
+- Program the two-stage clock: 160 MHz first stage divided to 80 MHz, then
+  the card divider (`div0`), with `clk_sel` bit 23 set and the required
+  phases; program `TMOUT` for data and response timeouts.
+- Detect the FIFO depth from `FIFOTH` (512 bytes on this SoC) and set the
+  watermarks.
+- Configure the pads and GPIO matrix for CLK/CMD/D0, including pull-ups on
+  CMD and D0.
+- Use 1-bit `CTYPE`, FIFO reset before each transfer, and polled status
+  registers (`INTMASK = 0`, `RINTSTS` write-1-to-clear).
 
-ESP-IDF v5.4.4 successfully accessed an SDHC card through the integrated
-SD interface of an ESP32-S3-CAM.
+### MMC core integration
 
-The external SD module used for the Linux experiment did not successfully
-initialize through the ESP-IDF test, so the external hardware path was not
-conclusively validated.
+- Set `ocr_avail` for 3.2–3.4 V.
+- Handle short and long responses in the correct register order.
+- Set the correct command flags: `STOP` for CMD12/CMD15, `SEND_INIT` for
+  CMD0, `PRV_DAT_WAIT` for data commands, and `USE_HOLD_REG`.
+- Accept any block size up to 512 bytes so SCR (8 B) and switch (64 B)
+  transfers work.
+- Implement open-ended multi-block reads/writes followed by an explicit
+  CMD12, matching the generic `dw_mmc` flow.
 
-## What was not proven
+### Block layer
 
-This project did not establish reliable:
+- `max_seg_size = max_req_size = PAGE_SIZE`.
+- `max_blk_count = PAGE_SIZE / 512` (8 blocks on this port), which satisfies
+  the block layer's `max_hw_sectors >= PAGE_SECTORS` requirement.
+- Single scatter-gather segment, with the driver copying through a temporary
+  buffer for PIO.
 
-- Linux SD-card enumeration
-- `/dev/mmcblk0`
-- block reads
-- block writes
-- filesystem mounting
+## Hardware validation — 2026-12-06
+
+### Test environment
+
+| Item | Value |
+| --- | --- |
+| Board | ESP32-S3-CAM / DevKit-C, QFN56 rev v0.2, 16 MB flash, 8 MB octal PSRAM |
+| Card | SK32G, 32 GB SDHC, FAT32 (LBA) partition |
+| Host connection | USB serial `/dev/ttyACM0` |
+| Kernel | Linux 6.11.0, `xtensa-esp32s3-linux-uclibcfdpic-gcc` 14.2.0 |
+| Flash tool | esptool 5.7.0, kernel written at `0x140000` |
+| Console | 115200 8N1 |
+
+### Boot log and card detection
+
+Verbatim excerpts from the serial console:
+
+    [    3.659748] esp32s3-sdmmc 60028000.sdmmc: ESP32-S3 SDHOST registered (1-bit, polled PIO, FIFO 512 B)
+    [    3.752760] mmc0: host does not support reading read-only switch, assuming write-enable
+    [    3.767538] mmc0: new SDHC card at address aaaa
+    [    3.796466] mmcblk0: mmc0:aaaa SK32G 29.7 GiB
+    [    3.856972]  mmcblk0: p1
+
+The kernel reaches the Buildroot login prompt with the card already
+enumerated.
+
+### Card and filesystem
+
+`fdisk -l /dev/mmcblk0`:
+
+    Disk /dev/mmcblk0: 30 GB, 31914983424 bytes, 62333952 sectors
+    Units: sectors of 1 * 512 = 512 bytes
+
+    Device       Boot StartCHS    EndCHS        StartLBA     EndLBA    Sectors  Size Id Type
+    /dev/mmcblk0p1    4,4,1       1023,254,2        2048   62332927   62330880 29.7G  c Win95 FAT32 (LBA)
+
+The partition table was read through normal multi-block block-layer I/O.
+
+### Mount and read/write integrity
+
+Mounted read-only first, then remounted read/write:
+
+    mount -t vfat -o ro /dev/mmcblk0p1 /tmp/sd     # rc=0
+    mount -o remount,rw /tmp/sd                     # rc=0
+    df -h /tmp/sd
+    Filesystem                Size      Used Available Use% Mounted on
+    /dev/mmcblk0p1           29.7G     40.2M     29.7G   0% /tmp/sd
+
+Write/read-back test (16 blocks of random data):
+
+    dd if=/dev/urandom of=/tmp/sd/__sdtest.bin bs=512 count=16
+    16+0 records in
+    16+0 records out
+    md5sum /tmp/sd/__sdtest.bin
+    ea763f229ec2bcfa8f5cd28905c4c0db  /tmp/sd/__sdtest.bin
+    sync
+
+    dd if=/tmp/sd/__sdtest.bin of=/tmp/sdtest.read bs=512 count=16
+    16+0 records in
+    16+0 records out
+    md5sum /tmp/sdtest.read
+    ea763f229ec2bcfa8f5cd28905c4c0db  /tmp/sdtest.read
+    cmp /tmp/sd/__sdtest.bin /tmp/sdtest.read && echo CMP_OK
+    CMP_OK
+
+The test file was removed, the filesystem was unmounted (`umount_rc=0`), and
+`dmesg` showed no MMC or block I/O errors.
+
+## Patch and validation procedure
+
+The driver is contained in:
+
+    patches/04-kernel-esp32s3-sdmmc.patch
+
+Hashes of the validated patch:
+
+    SHA-256  83043fbcc9a2b971b25c545ec3ceb3f91f40b809aa49d7a9506f318ac16234a3
+    MD5      185f4fc14d5cef8b7a01bffdbeeae7af
+
+Validation procedure:
+
+1. Reconstruct the pre-patch tree and verify a clean reverse/forward
+   round-trip with GNU `patch -R -p1` / `patch -p1`; the forward result must
+   reproduce the tested driver byte-for-byte.
+2. Build the kernel with the Xtensa ESP-IDF GCC 14.2 toolchain plus the
+   `esp32s3` Xtensa dynconfig, producing `arch/xtensa/boot/xipImage`.
+3. Flash the kernel at offset `0x140000` with esptool.
+4. Capture the serial console at 115200 8N1 and confirm `mmc0` and
+   `mmcblk0` enumeration.
+5. Read the partition table with `fdisk`, mount the FAT32 partition, then
+   mount read/write.
+6. Write 16 blocks of random data, `sync`, read the file back, compare MD5
+   checksums and run `cmp`.
+7. Remove the test file, unmount, and check `dmesg` for MMC/block errors.
+
+## Known limitations
+
+- **1-bit PIO only.** No 4-bit bus, no DMA, no interrupt-driven transfers, no
+  tuning or high-speed/UHS modes.
+- **One card tested.** Validation used a single 32 GB SDHC card (SK32G) with a
+  FAT32 partition; other cards, capacities and filesystems are untested.
+- **No performance characterization.** Throughput, latency, CPU utilization
+  and behaviour under sustained or concurrent I/O have not been measured.
+- Requests are limited to one page and transfers are CPU-polled.
+- Card-detect and read-only-switch inputs are not wired; the driver reports a
+  card as always present and write-enabled.
+- No suspend/resume or runtime power management.
 
 ## Repository contents
 
@@ -98,19 +232,19 @@ This project did not establish reliable:
         manual/
         codex/
 
-## Why the project stopped
+## Upstream status
 
-Further progress would require additional low-level investigation into the
-ESP32-S3 SDHOST peripheral, GPIO routing, clocking, hardware configuration,
-and Linux MMC behaviour.
-
-The work was intentionally stopped at the experimental bring-up stage and
-preserved as a technical record.
+The driver targets the Linux-on-ESP32-S3 kernel tree. Submission to
+[`paulneja/linux-esp32s3`](https://github.com/paulneja/linux-esp32s3)
+(branch `esp32s3-7.2`, Linux 7.2.4) requires revalidating patch application,
+compilation, boot, card detection, FAT32 mount and integrity on that tree
+because the project disables MMC, block-layer and FAT support by default to
+reduce the kernel footprint.
 
 ## Final status
 
-**Native Linux SDMMC driver: experimental / incomplete**
+**Native Linux SDMMC driver: working on tested hardware**
 
-**Kernel integration: successful**
+**Kernel integration: complete for Linux 6.11 ESP32-S3 tree**
 
-**End-to-end SD-card operation: not demonstrated**
+**End-to-end SD-card operation: demonstrated**
