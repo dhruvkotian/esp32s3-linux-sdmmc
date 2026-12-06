@@ -300,7 +300,16 @@ and includes a device-tree binding. The distro submission adds the driver as
 kernel patch `0063` and enables `CONFIG_BLOCK`, `CONFIG_MMC`,
 `CONFIG_MMC_BLOCK`, `CONFIG_MMC_ESP32S3_SDMMC`, `CONFIG_VFAT_FS` and the FAT
 NLS options in the board kernel config, so release images can ship with SD
-storage enabled. The 6.11 Buildroot patch in this repository keeps the
+storage enabled.
+
+That distro path was validated end to end. The 62 board patches plus `0063`,
+followed by `experiments/mmu-poc/fork/kernel.patch` with
+`CONFIG_XTENSA_NOMMU_FORK=y` and `LOCALVERSION=-forkbank`, produced a
+2,680,992-byte `xipImage` (SHA-256
+`bff750a19110496f708d2920f9079d39e4248634e9b0d874907520c158b1c2cd`). It booted
+`Linux 7.2.4-forkbank`, exposed `mmcblk0` and `mmcblk0p1`, mounted the FAT32
+partition read/write, passed a 16-block write and read-back MD5 comparison,
+and unmounted cleanly with no I/O errors in `dmesg`. The 6.11 Buildroot patch in this repository keeps the
 earlier `espressif` strings and remains the hardware-validated 6.11 artifact.
 
 ## Final status
