@@ -4,7 +4,7 @@ A native SDMMC host driver for the ESP32-S3 SDHOST controller on Linux,
 including the kernel-side MMC/block integration needed to expose the card as
 `/dev/mmcblk0`.
 
-> **Status: ACTIVE, hardware validated on 2026-12-06**
+> **Status: ACTIVE, hardware validated on 2026-12-06 and submitted upstream**
 >
 > The driver now enumerates a 32 GB SDHC card, exposes `/dev/mmcblk0` and
 > `/dev/mmcblk0p1`, mounts a FAT32 filesystem read/write, and passes a
@@ -174,6 +174,56 @@ Write/read-back test (16 blocks of random data):
 The test file was removed, the filesystem was unmounted (`umount_rc=0`), and
 `dmesg` showed no MMC or block I/O errors.
 
+## Upstream Linux 7.2.4 validation, 2026-12-06
+
+The same driver was built and run against the upstream kernel tree,
+Linux 7.2.4 from `paulneja/linux-esp32s3` branch `esp32s3-7.2`.
+
+Environment:
+
+- Board: ESP32-S3-CAM, 16 MB flash, 8 MB octal PSRAM
+- Card: 32 GB SDHC (SK32G), FAT32 LBA partition
+- Userland: Linux-on-ESP32-S3 0.9.1 release image
+- Kernel config: 0.9.1 board config with `CONFIG_BLOCK`, `CONFIG_MMC`,
+  `CONFIG_MMC_BLOCK`, `CONFIG_MMC_ESP32S3_SDMMC`, `CONFIG_VFAT_FS` and the
+  FAT NLS options enabled
+- Toolchain: ESP-IDF GCC 14.2 for Xtensa plus the `esp32s3` dynconfig
+
+The kernel built cleanly, booted to the login prompt, and detected the card:
+
+    [    0.000000] Linux version 7.2.4-forkbank (dhruvk@dhruvkarch) ...
+    [    1.011036] esp32s3-sdmmc 60028000.mmc: ESP32-S3 SDHOST registered (1-bit, polled PIO, FIFO 512 B)
+    [    1.231474] mmc0: host does not support reading read-only switch, assuming write-enable
+    [    1.235466] mmc0: new SDHC card at address aaaa
+    [    1.261722] mmcblk0: mmc0:aaaa SK32G 29.7 GiB
+    [    1.316082]  mmcblk0: p1
+
+Read-only mount, read/write remount, and capacity:
+
+    /dev/mmcblk0p1 /tmp/sd vfat ro,relatime,...
+    Filesystem                Size      Used Available Use% Mounted on
+    /dev/mmcblk0p1           29.7G     40.2M     29.7G   0% /tmp/sd
+
+Integrity test with 16 blocks of 512 bytes, written, synced, read back and
+compared:
+
+    md5sum /tmp/sd/__sdtest.bin
+    bd3a5575f75ae86fd220a6081607a18a  /tmp/sd/__sdtest.bin
+    md5sum /tmp/sdtest.read
+    bd3a5575f75ae86fd220a6081607a18a  /tmp/sdtest.read
+    cmp /tmp/sd/__sdtest.bin /tmp/sdtest.read && echo CMP_OK
+    CMP_OK
+
+The test file was removed, the filesystem unmounted cleanly (`NOT_MOUNTED`),
+and `dmesg` showed no MMC or block I/O errors. Console, login, networking
+and the 0.9.1 userland continued to work.
+
+The in-tree `esp32s3_devkit_c1_defconfig` also builds with the driver
+enabled. That configuration sets `CONFIG_KERNEL_LOAD_ADDRESS=0x42120000` and
+produces a 4.4 MB image, which does not fit the 4 MB `linux` partition at
+`0x140000` used by the 0.9.1 release. It was therefore compile-tested rather
+than booted, and the hardware run used the 0.9.1 board config.
+
 ## Patch and validation procedure
 
 The driver is contained in:
@@ -234,17 +284,23 @@ Validation procedure:
 
 ## Upstream status
 
-The driver targets the Linux-on-ESP32-S3 kernel tree. Submission to
-[`paulneja/linux-esp32s3`](https://github.com/paulneja/linux-esp32s3)
-(branch `esp32s3-7.2`, Linux 7.2.4) requires revalidating patch application,
-compilation, boot, card detection, FAT32 mount and integrity on that tree
-because the project disables MMC, block-layer and FAT support by default to
-reduce the kernel footprint.
+Submitted to [`paulneja/linux-esp32s3`](https://github.com/paulneja/linux-esp32s3)
+against branch `esp32s3-7.2` (Linux 7.2.4):
+
+- Pull request: https://github.com/paulneja/linux-esp32s3/pull/1
+- Branch: `sdmmc-native` in `dhruvkotian/linux-esp32s3`
+- Commit: `ab39c21b62890e419dafb3dc48e1a9bf3fdf50ff`
+
+The upstream submission uses the registered `esp` device-tree vendor prefix
+(`esp,esp32s3-sdmmc`, `esp,gpio-pins`), keeps the existing `mmc_spi@0` node,
+and includes a device-tree binding. The 6.11 Buildroot patch in this
+repository keeps the earlier `espressif` strings and remains the
+hardware-validated 6.11 artifact.
 
 ## Final status
 
 **Native Linux SDMMC driver: working on tested hardware**
 
-**Kernel integration: complete for Linux 6.11 ESP32-S3 tree**
+**Kernel integration: complete for Linux 6.11, submitted for Linux 7.2.4**
 
-**End-to-end SD-card operation: demonstrated**
+**End-to-end SD-card operation: demonstrated on Linux 6.11 and 7.2.4**
