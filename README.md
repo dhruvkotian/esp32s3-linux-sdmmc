@@ -292,7 +292,7 @@ against branch `esp32s3-7.2` (Linux 7.2.4):
   `ab39c21b62890e419dafb3dc48e1a9bf3fdf50ff`)
 - Distro pull request: https://github.com/paulneja/Linux-on-ESP32-S3/pull/33
   (`sdmmc-native` in `dhruvkotian/Linux-on-ESP32-S3`, commit
-  `76328909963610bd69171e4fbe3df7fb5d2d8a1c`)
+  `7850398576cbc446e41be3639fb3d114ac4960a2`)
 
 The kernel submission uses the registered `esp` device-tree vendor prefix
 (`esp,esp32s3-sdmmc`, `esp,gpio-pins`), keeps the existing `mmc_spi@0` node,
