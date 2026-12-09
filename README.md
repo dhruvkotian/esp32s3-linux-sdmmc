@@ -326,9 +326,9 @@ Validation procedure:
 Submitted to [`paulneja/linux-esp32s3`](https://github.com/paulneja/linux-esp32s3)
 against branch `esp32s3-7.2` (Linux 7.2.4):
 
-- Kernel pull request: https://github.com/paulneja/linux-esp32s3/pull/1
+- Kernel pull request: https://github.com/paulneja/linux-esp32s3/pull/2
   (`sdmmc-native` in `dhruvkotian/linux-esp32s3`, commit
-  `3c27fc006f4d3d9867b9f1048b0fff12d06b901c`)
+  `75d8ae1a3386d76baf03d16ce2c0bfc66c478a8a`; supersedes the closed pull/1)
 - Distro pull request: https://github.com/paulneja/Linux-on-ESP32-S3/pull/33
   (`sdmmc-native` in `dhruvkotian/Linux-on-ESP32-S3`, commit
   `7bab3fd9b90fbe7c5777f8cd3398ff56c9ddfbf9`)
