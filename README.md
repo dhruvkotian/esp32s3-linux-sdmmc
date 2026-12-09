@@ -38,14 +38,31 @@ The ESP32-S3 has no dedicated IOMUX function for the SDMMC pins, so CLK, CMD
 and D0 are routed through the GPIO matrix (peripheral signals 172/178/180 for
 slot 0) after putting the pads into GPIO function.
 
+The SD socket on the GOOUUU ESP32-S3-CAM only connects DAT0, so 4-bit mode
+needs a hardware rework. The driver supports 4-bit when DAT1-DAT3 are wired;
+the GPIO matrix signals are 181 (D1), 182 (D2) and 183 (D3). With DAT1-DAT3
+on GPIO41, GPIO42 and GPIO47 the pin list becomes:
+
+    GPIO39 -> CLK
+    GPIO38 -> CMD
+    GPIO40 -> D0
+    GPIO41 -> D1
+    GPIO42 -> D2
+    GPIO47 -> D3
+
+Add 10k pull-ups on CMD and DAT0-DAT3 for a 4-bit bus. The 1-bit wiring above
+needs no changes and remains the default.
+
 ## What was implemented
 
 - Linux MMC subsystem and MMC block layer configuration
 - ESP32-S3-specific Kconfig entry and Makefile hook
 - Device Tree SDMMC node and board pin configuration
-- GPIO matrix / IO MUX handling for CLK, CMD and D0
+- GPIO matrix / IO MUX handling for CLK, CMD and D0, plus DAT1-DAT3 on a
+  4-bit bus
 - SDHOST register access and clock/reset control
 - Polled/PIO command and single-/multi-block data handling
+- 1-bit and 4-bit SD bus widths, selected from the device tree
 - Buildroot kernel patch integration
 
 ## Root causes fixed
@@ -82,10 +99,11 @@ Six distinct defects prevented the original bring-up from working:
   phases; program `TMOUT` for data and response timeouts.
 - Detect the FIFO depth from `FIFOTH` (512 bytes on this SoC) and set the
   watermarks.
-- Configure the pads and GPIO matrix for CLK/CMD/D0, including pull-ups on
-  CMD and D0.
-- Use 1-bit `CTYPE`, FIFO reset before each transfer, and polled status
-  registers (`INTMASK = 0`, `RINTSTS` write-1-to-clear).
+- Configure the pads and GPIO matrix for CLK/CMD/DAT0 and, on a 4-bit bus,
+  DAT1-DAT3, including pull-ups on CMD and the data lines.
+- Program `CTYPE` for the negotiated 1-bit or 4-bit width, reset the FIFO
+  before each transfer, and poll the status registers (`INTMASK = 0`,
+  `RINTSTS` write-1-to-clear).
 
 ### MMC core integration
 
@@ -224,6 +242,24 @@ produces a 4.4 MB image, which does not fit the 4 MB `linux` partition at
 `0x140000` used by the 0.9.1 release. It was therefore compile-tested rather
 than booted, and the hardware run used the 0.9.1 board config.
 
+## 4-bit bus support
+
+The host driver handles both 1-bit and 4-bit SD buses. The width is taken from
+the standard `bus-width` property; `esp,gpio-pins` holds three entries (CLK,
+CMD, DAT0) for 1-bit or six entries (CLK, CMD, DAT0-DAT3) for 4-bit. On a
+4-bit bus the driver routes DAT1-DAT3 through the GPIO matrix, advertises
+`MMC_CAP_4_BIT_DATA`, and programs `CTYPE` from the negotiated width. The
+1-bit default is unchanged when only three pins are described.
+
+`arch/xtensa/boot/dts/esp32s3-devkit-c1-4bit.dts` is an example overlay for a
+board with DAT1, DAT2 and DAT3 wired to GPIO41, GPIO42 and GPIO47. Select it
+with `CONFIG_BUILTIN_DTB_NAME="esp32s3-devkit-c1-4bit"`.
+
+The CAM board used for validation cannot run 4-bit: its microSD socket only
+connects DAT0, and DAT1-DAT3 are not routed to the SoC. The 1-bit path was
+re-validated on the 4-bit-capable driver, but 4-bit itself remains
+hardware-untested until the socket is reworked or a different board is used.
+
 ## Patch and validation procedure
 
 The driver is contained in:
@@ -253,8 +289,11 @@ Validation procedure:
 
 ## Known limitations
 
-- **1-bit PIO only.** No 4-bit bus, no DMA, no interrupt-driven transfers, no
-  tuning or high-speed/UHS modes.
+- **Polled PIO only.** No DMA or interrupt-driven transfers, no tuning or
+  high-speed/UHS modes.
+- **4-bit is implemented but not hardware-tested here.** The CAM board only
+  wires DAT0, so only the 1-bit path has run on hardware; 4-bit needs a rework
+  or another board.
 - **One card tested.** Validation used a single 32 GB SDHC card (SK32G) with a
   FAT32 partition; other cards, capacities and filesystems are untested.
 - **No performance characterization.** Throughput, latency, CPU utilization
@@ -289,10 +328,10 @@ against branch `esp32s3-7.2` (Linux 7.2.4):
 
 - Kernel pull request: https://github.com/paulneja/linux-esp32s3/pull/1
   (`sdmmc-native` in `dhruvkotian/linux-esp32s3`, commit
-  `ab39c21b62890e419dafb3dc48e1a9bf3fdf50ff`)
+  `3c27fc006f4d3d9867b9f1048b0fff12d06b901c`)
 - Distro pull request: https://github.com/paulneja/Linux-on-ESP32-S3/pull/33
   (`sdmmc-native` in `dhruvkotian/Linux-on-ESP32-S3`, commit
-  `7850398576cbc446e41be3639fb3d114ac4960a2`)
+  `7bab3fd9b90fbe7c5777f8cd3398ff56c9ddfbf9`)
 
 The kernel submission uses the registered `esp` device-tree vendor prefix
 (`esp,esp32s3-sdmmc`, `esp,gpio-pins`), keeps the existing `mmc_spi@0` node,
@@ -305,12 +344,14 @@ storage enabled.
 That distro path was validated end to end. The 62 board patches plus `0063`,
 followed by `experiments/mmu-poc/fork/kernel.patch` with
 `CONFIG_XTENSA_NOMMU_FORK=y` and `LOCALVERSION=-forkbank`, produced a
-2,680,992-byte `xipImage` (SHA-256
-`bff750a19110496f708d2920f9079d39e4248634e9b0d874907520c158b1c2cd`). It booted
+2,681,024-byte `xipImage` (SHA-256
+`dadf706ee1957f54ddcdb00788863c44e60a6dfc6598eb79566c457ee951b864`). It booted
 `Linux 7.2.4-forkbank`, exposed `mmcblk0` and `mmcblk0p1`, mounted the FAT32
-partition read/write, passed a 16-block write and read-back MD5 comparison,
-and unmounted cleanly with no I/O errors in `dmesg`. The 6.11 Buildroot patch in this repository keeps the
-earlier `espressif` strings and remains the hardware-validated 6.11 artifact.
+partition read/write, passed a 16-block write and read-back MD5 comparison
+(`da004a53774b1e9606244a7f385f2199`), and unmounted cleanly with no I/O errors
+in `dmesg`. The same build is the 1-bit re-validation of the 4-bit-capable
+driver. The 6.11 Buildroot patch in this repository keeps the earlier
+`espressif` strings and remains the hardware-validated 6.11 artifact.
 
 ## Final status
 
@@ -319,3 +360,5 @@ earlier `espressif` strings and remains the hardware-validated 6.11 artifact.
 **Kernel integration: complete for Linux 6.11, submitted for Linux 7.2.4**
 
 **End-to-end SD-card operation: demonstrated on Linux 6.11 and 7.2.4**
+
+**4-bit bus: implemented in the 7.2.4 driver, waiting on hardware that routes DAT1-DAT3**
